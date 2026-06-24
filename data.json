@@ -1,0 +1,84 @@
+{
+  "scaling_predictions": {
+    "current_state": {
+      "total_size_gb": 120,
+      "largest_tables": [
+        {"table": "orders", "size_gb": 80, "rows": 500000000},
+        {"table": "sessions", "size_gb": 30, "rows": 200000000},
+        {"table": "users", "size_gb": 10, "rows": 50000000}
+      ],
+      "daily_growth_gb": 2,
+      "query_p95_latency_ms": 450,
+      "replication_lag_trend": "stable"
+    },
+    "limits": {
+      "storage_exhaustion_months": 8,
+      "query_degradation_months": 14,
+      "maintenance_window_months": 11,
+      "replication_rpo_months": 24
+    },
+    "runway_summary": "Critical action needed within 8 months"
+  },
+  "workload_analysis": {
+    "major_tables": ["users", "orders", "sessions"],
+    "patterns": {
+      "access": "Point lookups by user_id (95%), range scans on created_at, heavy joins on user_id",
+      "distribution": "Highly skewed toward active users (top 10% users = 70% load)",
+      "write_read_ratio": "Orders: write-heavy (60/40), Users: read-heavy",
+      "hotspots": "Recent orders + active users",
+      "long_queries": "Global aggregations without user filter"
+    }
+  },
+  "shard_key_options": [
+    {
+      "key": "user_id",
+      "cardinality": "High",
+      "distribution": "Good (with hash)",
+      "query_coverage": "95%",
+      "co_location": "Excellent (users + orders + sessions)",
+      "stability": "High",
+      "recommendation": "Best choice"
+    },
+    {
+      "key": "created_at",
+      "cardinality": "Medium",
+      "distribution": "Poor (hotspot on recent data)",
+      "query_coverage": "60%",
+      "co_location": "Good for time-series",
+      "stability": "High",
+      "recommendation": "Avoid as primary"
+    }
+  ],
+  "strategy_comparison": {
+    "selected": "HASH SHARDING on user_id",
+    "justification": "Perfect distribution, avoids hotspots, enables co-location, 95% queries become single-shard. Range sharding rejected due to sequential ID hotspots.",
+    "num_shards_initial": 16,
+    "future_scaling": "Add shards via consistent hashing + rebalancing"
+  },
+  "cross_shard_queries": [
+    {
+      "query": "SELECT SUM(amount) FROM orders WHERE created_at > NOW() - INTERVAL '30 days'",
+      "purpose": "Daily revenue report",
+      "frequency": "High",
+      "redesign": "C. Maintain separate reporting/analytics DB (e.g. ClickHouse or materialized views)"
+    }
+  ],
+  "migration_plan": {
+    "phase0_preparation": "Deploy shard-aware code in single-shard mode + dual-write",
+    "phase1_backfill": "Batch copy with 10k rows/batch, 50ms sleep",
+    "phase2_verification": "Shadow reads + checksum reconciliation",
+    "phase3_cutover": "Switch reads → monitor 30min → stop dual writes",
+    "phase4_cleanup": "Keep old DB read-only for 2 weeks"
+  },
+  "code_changes": {
+    "framework": "Python + SQLAlchemy",
+    "shard_router": "def get_shard(user_id, num_shards=16):\n    return int(hashlib.md5(str(user_id).encode()).hexdigest(), 16) % num_shards",
+    "connection_management": "One connection pool per shard",
+    "cross_shard": "Implement scatter-gather or route to reporting DB"
+  },
+  "operations_guide": {
+    "rebalancing": "Consistent hashing + background data move with minimal locking",
+    "monitoring": "Per-shard size, QPS, lag, hotspot ratio",
+    "runbook": "Daily: replication check; Weekly: vacuum; Monthly: capacity review"
+  }
+}
